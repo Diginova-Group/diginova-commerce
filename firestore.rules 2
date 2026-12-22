@@ -1,0 +1,44 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function me() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActive() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && me().status == 'active';
+    }
+
+    function isAdmin() {
+      return isActive() && me().role == 'admin';
+    }
+
+    match /users/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.role == 'commercial'
+        && request.resource.data.status == 'pending';
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Catalogue visible par l'équipe : jamais le prix d'achat
+    match /produits/{id} {
+      allow read: if isActive();
+      allow write: if isAdmin();
+    }
+
+    // Prix d'achat : le responsable seul
+    match /produits_prives/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // Historique des mouvements de stock : le responsable seul
+    match /mouvements/{id} {
+      allow read, write: if isAdmin();
+    }
+  }
+}
