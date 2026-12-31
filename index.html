@@ -91,7 +91,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:.85rem}
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,sendPasswordResetEmail,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {initializeFirestore,doc,setDoc,updateDoc,collection,onSnapshot,serverTimestamp,writeBatch,increment,query,where,getDoc,arrayUnion,deleteField} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {initializeFirestore,doc,setDoc,updateDoc,collection,onSnapshot,serverTimestamp,writeBatch,increment,query,where,getDoc,arrayUnion,deleteField,orderBy,limit} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyD7kUW8hgThsz7SVjRx_ExgDUKnBL2UnlE",
@@ -108,7 +108,7 @@ const logo = c => `<img class="logo ${c}" src="${LOGO}" alt="DIGINOVA Market">`;
 const ROLES = {admin:"Responsable", commercial:"Commercial", comptable:"Comptable", livreur:"Livreur"};
 const STATUS = {nouvelle:"En attente de validation", validee:"Validée, à assigner", assignee:"En livraison", livree:"Livrée", annulee:"Annulée"};
 const TABS = {
-  admin: [["orders","Commandes"],["team","Équipe"],["prod","Produits et stock"]],
+  admin: [["orders","Commandes"],["team","Équipe"],["prod","Produits et stock"],["site","Site de vente"]],
   commercial: [["new","Nouvelle commande"],["mine","Mes commandes"],["cat","Catalogue"]],
   comptable: [["valid","À valider"],["assign","À assigner"],["prog","En livraison"],["all","Toutes"],["cat","Catalogue"]],
   livreur: [["todo","À livrer"],["done","Livrées"]]
@@ -260,12 +260,12 @@ function ordersSource(p, uid) {
 function showApp(p, user) {
   const tabs = TABS[p.role];
   if (!tabs) return showMessage(p, "Rôle non reconnu", "Contacte le responsable.");
-  const S = {p, me: user.uid, users: [], produits: [], prives: {}, team: [], orders: []};
+  const S = {p, me: user.uid, users: [], produits: [], prives: {}, team: [], orders: [], siteC: null, siteS: [], siteD: [], edit: null};
   let tab = tabs[0][0];
   shell(p, `<div class="tabs" id="tabs"></div><div id="tab"></div>`, true);
   const tabsEl = document.getElementById("tabs"), el = document.getElementById("tab");
   const VIEWS = {
-    orders: el => viewOrders(el, S), team: el => drawTeam(el, S), prod: el => drawProducts(el, S),
+    orders: el => viewOrders(el, S), team: el => drawTeam(el, S), prod: el => drawProducts(el, S), site: el => drawSite(el, S),
     new: el => viewNew(el, S), mine: el => viewList(el, S, byStatus(S, "nouvelle", "validee", "assignee", "livree", "annulee"), "Tu n’as pas encore passé de commande."),
     cat: el => viewCatalogue(el, S),
     valid: el => viewList(el, S, byStatus(S, "nouvelle"), "Aucune commande à valider."),
@@ -292,6 +292,18 @@ function showApp(p, user) {
   if (p.role === "admin") {
     watch(collection(db, "users"), s => { S.users = rows(s); });
     watch(collection(db, "produits_prives"), s => { S.prives = {}; s.docs.forEach(d => S.prives[d.id] = d.data()); });
+  }
+  if (["admin", "comptable"].includes(p.role)) {
+    watch(collection(db, "site_stock"), s => { S.siteS = rows(s); syncSite(S); });
+    // Copie le stock vers le site seulement quand la vente est vraiment enregistrée
+    stops.push(onSnapshot(collection(db, "produits"), {includeMetadataChanges: true}, s => {
+      if (s.metadata.hasPendingWrites || s.metadata.fromCache) return;
+      S.surs = rows(s); syncSite(S);
+    }, e => console.warn(e.code)));
+  }
+  if (p.role === "admin") {
+    watch(collection(db, "site_commerciaux"), s => { S.siteC = rows(s).sort((a, b) => a.ordre - b.ordre); });
+    watch(query(collection(db, "site_demandes"), orderBy("createdAt", "desc"), limit(100)), s => { S.siteD = rows(s); });
   }
   listenNotifs(user.uid);
   draw();
@@ -731,6 +743,111 @@ function drawProducts(el, S) {
   });
   el.querySelectorAll("[data-phx]").forEach(b => b.onclick = () => { if (confirm("Retirer la photo de ce produit ?")) updateDoc(doc(db, "produits", b.dataset.phx), {photo: deleteField()}).catch(fail); });
   el.querySelectorAll("[data-act]").forEach(b => b.onclick = () => updateDoc(doc(db, "produits", b.dataset.act), {active: b.dataset.a === "1"}).catch(fail));
+}
+
+/* ---------- Responsable : site de vente ---------- */
+const SITE = "https://diginova-group.github.io/diginova-market/";
+const ARTICLES_SITE = [["lunettes-argent", "Lunettes photochromiques, argent"], ["lunettes-or", "Lunettes photochromiques, or"]];
+const DEPART = [["oumar", "Oumar", "224622861704"], ["rouguiatou", "Rouguiatou", "224621873954"], ["coach", "Coach Oumar", "224624698639"]];
+
+function syncSite(S) {
+  if (!S.surs) return;
+  S.siteS.forEach(x => {
+    const pr = S.surs.find(y => y.id === x.pid);
+    if (S.p.role !== "admin" && (!pr || pr.active === false)) return;
+    const stock = pr && pr.active !== false ? pr.stock || 0 : 0;
+    if (x.stock !== stock) updateDoc(doc(db, "site_stock", x.id), {stock}).catch(e => console.warn("stock du site", e.code));
+  });
+}
+
+// Renvoie le numéro au format international sans « + », ou "" s'il n'est pas valide
+function numWa(v) {
+  const plus = /^\s*(\+|00)/.test(v), n = v.replace(/\D/g, "").replace(/^00/, "");
+  if (/^6\d{8}$/.test(n)) return "224" + n;
+  if (n.startsWith("224")) return /^2246\d{8}$/.test(n) ? n : "";
+  return plus && /^[1-9]\d{8,14}$/.test(n) ? n : "";
+}
+
+function drawSite(el, S) {
+  if (!S.siteC) { el.innerHTML = `<p class="muted">Chargement… Si rien ne s’affiche, les nouvelles règles Firebase ne sont pas encore publiées.</p>`; return; }
+  const C = S.siteC, D = S.siteD, E = S.edit;
+  const hors = S.users.filter(u => u.status === "active" && ["commercial", "admin"].includes(u.role) && !C.some(c => c.uid === u.id));
+  const nb = (id, tour) => D.filter(d => d.commercial === id && (!tour || d.source === "tour")).length;
+  const SRC = {tour: "tour de rôle", lien: "lien personnel", retour: "client déjà venu", secours: "secours", hasard: "au hasard, base injoignable"};
+  el.innerHTML = `<p><a href="${SITE}" target="_blank" rel="noopener">Ouvrir le site de vente</a></p>
+    ${E ? `<h2>${E.id ? "Modifier " + esc(E.titre) : "Ajouter au site"}</h2><form class="list" id="sf">
+      <label for="sn">Prénom affiché au client</label><input id="sn" required maxlength="40" value="${esc(E.nom)}">
+      <label for="st">Numéro WhatsApp</label><input id="st" type="tel" inputmode="tel" required value="${esc(E.tel)}" placeholder="Ex. 628 71 71 29">
+      ${E.compte ? `<p class="muted">Téléphone de son compte : ${esc(E.compte)}. Vérifie que WhatsApp est bien sur ce numéro.</p>` : ""}
+      <button class="main">${E.id ? "Enregistrer" : "Ajouter au site"}</button><p class="msg" id="sm" role="alert"></p>
+      <button type="button" class="link" id="sx">Annuler</button></form>` : ""}
+    <h2>Commerciaux sur le site</h2><div class="list">${C.length ? C.map(c => `<div class="row ${c.actif ? "" : "off"}">
+      <div><strong>${esc(c.nom)}</strong> <span class="tag ${c.actif ? "livree" : "nouvelle"}">${c.actif ? "Sur le site" : "En pause"}</span><br><span class="muted">+${esc(c.tel)}<br>${esc(SITE)}?c=${esc(c.id)}</span></div>
+      <div class="acts" style="margin:0;justify-content:flex-start"><button class="small" data-pa="${c.id}">${c.actif ? "Mettre en pause" : "Réactiver"}</button><button class="small ghost" data-mo="${c.id}">Modifier</button><button class="small ghost" data-co="${c.id}">Copier son lien</button><button class="small wa" data-en="${c.id}">Lui envoyer son lien</button><button class="small ghost" data-re="${c.id}">Retirer</button></div></div>`).join("")
+      : `<div class="row"><span>Personne n’est encore enregistré.</span><button id="dep">Démarrer avec Oumar, Rouguiatou et Coach Oumar</button></div>`}
+      <div class="row"><button class="ghost" id="new">Ajouter une personne sans compte</button></div></div>
+    ${C.length ? `<h2>Comptes pas encore sur le site</h2><div class="list">${hors.length ? hors.map(u => `<div class="row"><div>${esc(u.name)}<br><span class="muted">${ROLES[u.role]} · Tél : ${esc(u.phone || "non renseigné")}</span></div><button class="small" data-aj="${u.id}">Ajouter au site</button></div>`).join("") : `<p class="muted">Tous les comptes actifs sont déjà sur le site.</p>`}</div>` : ""}
+    <h2>Stock affiché sur le site</h2><p class="muted">Choisis le produit de l’application qui correspond à chaque article. Le site suivra son stock.</p>
+    <div class="list">${ARTICLES_SITE.map(([id, nom]) => { const x = S.siteS.find(y => y.id === id); return `<div class="row"><div>${nom}<br><span class="muted">${x ? (x.stock > 0 ? "Sur le site : " + x.stock + " disponibles" : "Sur le site : épuisé") : "Pas encore relié : le site affiche toujours « Disponible »"}</span></div>
+      <select data-sp="${id}" aria-label="Produit relié à ${nom}"><option value="">Choisir le produit</option>${S.produits.map(pr => `<option value="${pr.id}" ${x && x.pid === pr.id ? "selected" : ""}>${esc(pr.name)}</option>`).join("")}</select></div>`; }).join("")}</div>
+    <h2>Partage des clients</h2><p class="muted">Sur les ${D.length} dernières demandes (100 au maximum).</p><div class="list">${C.map(c => `<div class="row"><span>${esc(c.nom)}</span><span><strong>${nb(c.id)}</strong> <span class="muted">dont ${nb(c.id, true)} par tour de rôle</span></span></div>`).join("") || `<p class="muted">Aucun commercial.</p>`}</div>
+    <h2>Demandes reçues</h2><p class="muted">Un client a appuyé sur « Commander ». Il peut ne pas avoir envoyé le message.</p>
+    <div class="list">${D.length ? D.slice(0, 40).map(d => `<div class="row"><div><strong>${esc(d.nom)}</strong> <span class="muted">${fmtDate(ts(d))} · ${SRC[d.source] || ""}</span><br>${esc(d.quantite)} × ${esc(d.article)}, ${esc(d.couleur)} · ${gnf(d.total)}<br><span class="muted">Quartier : ${esc(d.quartier || "non précisé")}</span></div>
+      ${d.vendue ? `<span class="tag livree">Vendue</span>` : `<button class="small ghost" data-ve="${d.id}">Marquer vendue</button>`}</div>`).join("") : `<p class="muted">Aucune demande pour l’instant.</p>`}</div>`;
+
+  const $ = q => el.querySelector(q), on = (k, f) => el.querySelectorAll(`[data-${k}]`).forEach(b => b.onclick = () => f(b.dataset[k], b));
+  const edit = e => { S.edit = e; drawSite(el, S); if (e) { $("#sf").scrollIntoView({block: "center"}); $("#sn").focus(); } };
+  const get = id => C.find(c => c.id === id);
+  if (E) {
+    $("#sn").oninput = e => { E.nom = e.target.value; };
+    $("#st").oninput = e => { E.tel = e.target.value; };
+    $("#sx").onclick = () => edit(null);
+    $("#sf").onsubmit = async ev => {
+      ev.preventDefault();
+      const nom = E.nom.trim(), tel = numWa(E.tel), m = $("#sm"), deja = C.find(c => c.tel === tel && c.id !== E.id);
+      if (!nom) { m.textContent = "Écris le prénom."; return; }
+      if (!tel) { m.textContent = "Numéro WhatsApp non valide. Il faut 9 chiffres commençant par 6, ou un numéro étranger avec son indicatif (+33…)."; return; }
+      if (deja) { m.textContent = "Ce numéro est déjà utilisé par " + deja.nom + "."; return; }
+      let id = E.id;
+      if (!id) {
+        const base = nom.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/\s+/)[0].replace(/[^a-z0-9]/g, "") || "commercial";
+        id = base === "equipe" ? "equipe1" : base; let i = 2; while (get(id)) id = base + i++;
+      }
+      try {
+        if (E.id) await updateDoc(doc(db, "site_commerciaux", id), {nom, tel});
+        else await setDoc(doc(db, "site_commerciaux", id), {nom, tel, actif: true, ordre: Date.now(), ...(E.uid ? {uid: E.uid} : {})});
+        edit(null);
+      } catch (e) { m.textContent = "Enregistrement impossible : " + (e.code || e.message); }
+    };
+  }
+  if ($("#dep")) $("#dep").onclick = () => { const b = writeBatch(db); DEPART.forEach(([id, nom, tel], i) => b.set(doc(db, "site_commerciaux", id), {nom, tel, actif: true, ordre: i + 1})); b.commit().catch(fail); };
+  $("#new").onclick = () => edit({nom: "", tel: ""});
+  on("aj", id => { const u = S.users.find(x => x.id === id); edit({uid: id, nom: String(u.name || "").split(" ")[0], tel: "", compte: u.phone}); });
+  on("mo", id => { const c = get(id); edit({id, titre: c.nom, nom: c.nom, tel: "+" + c.tel}); });
+  on("pa", id => updateDoc(doc(db, "site_commerciaux", id), {actif: !get(id).actif}).catch(fail));
+  on("re", id => {
+    if (C.length === 1) { alert("C’est la dernière personne du site. Mets-la plutôt en pause."); return; }
+    if (confirm("Retirer " + get(id).nom + " du site ? Son compte dans l’application ne change pas.")) { const b = writeBatch(db); b.delete(doc(db, "site_commerciaux", id)); b.commit().catch(fail); }
+  });
+  on("co", async (id, b) => { const l = SITE + "?c=" + id; try { await navigator.clipboard.writeText(l); b.textContent = "Lien copié"; } catch { prompt("Copie ce lien :", l); } });
+  on("en", id => { const c = get(id); location.href = "https://wa.me/" + c.tel + "?text=" + encodeURIComponent(`Bonjour ${c.nom}, voici ton lien personnel DIGINOVA MARKET. Les clients qui l’ouvrent t’écrivent directement : ${SITE}?c=${id}\n\nPhotos et partage : ${SITE}#equipe`); });
+  el.querySelectorAll("[data-sp]").forEach(s => s.onchange = () => {
+    const pr = S.produits.find(x => x.id === s.value); if (!pr) return;
+    s.blur();
+    setDoc(doc(db, "site_stock", s.dataset.sp), {pid: pr.id, stock: pr.active === false ? 0 : pr.stock || 0}).catch(fail);
+  });
+  on("ve", (id, btn) => {
+    const d = D.find(x => x.id === id), x = S.siteS.find(y => y.id === d.sid), pr = x && S.produits.find(y => y.id === x.pid);
+    if (!pr) { alert("Relie d’abord cet article à un produit dans « Stock affiché sur le site »."); return; }
+    if ((pr.stock || 0) < d.quantite) { alert("Stock insuffisant : il reste " + (pr.stock || 0) + "."); return; }
+    if (!confirm(`Retirer ${d.quantite} de ${pr.name} ?\n\nNe le fais pas si le commercial a déjà saisi cette vente dans « Nouvelle commande » : le stock baisserait deux fois.`)) return;
+    btn.disabled = true;
+    const b = writeBatch(db);
+    b.update(doc(db, "produits", pr.id), {stock: increment(-d.quantite)});
+    b.set(doc(collection(db, "mouvements")), {productId: pr.id, productName: pr.name, delta: -d.quantite, reason: "Vente du site par " + d.nom, by: S.me, createdAt: serverTimestamp()});
+    b.update(doc(db, "site_demandes", id), {vendue: true});
+    b.commit().catch(e => { btn.disabled = false; fail(e); });
+  });
 }
 
 /* ---------- Démarrage ---------- */
