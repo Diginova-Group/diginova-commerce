@@ -772,9 +772,16 @@ function drawSite(el, S) {
   if (!S.siteC) { el.innerHTML = `<p class="muted">Chargement… Si rien ne s’affiche, les nouvelles règles Firebase ne sont pas encore publiées.</p>`; return; }
   const C = S.siteC, D = S.siteD, E = S.edit;
   const hors = S.users.filter(u => u.status === "active" && ["commercial", "admin"].includes(u.role) && !C.some(c => c.uid === u.id));
-  const nb = (id, tour) => D.filter(d => d.commercial === id && (!tour || d.source === "tour")).length;
+  const nb = id => D.filter(d => d.commercial === id).length;
+  // Le site range le numéro du client dans « quartier » : « Tél 224… | Kipé »
+  const lire = d => { const m = /^Tél (\d{9,15}) \| ?(.*)$/.exec(d.quartier || ""); return m ? {tel: m[1], lieu: m[2]} : {tel: "", lieu: d.quartier || ""}; };
+  const avec = D.filter(d => lire(d).tel), sans = D.filter(d => !lire(d).tel), attente = avec.filter(d => !d.contacte && !d.vendue).length;
+  const nbTel = id => avec.filter(d => d.commercial === id).length;
   const SRC = {tour: "tour de rôle", lien: "lien personnel", retour: "client déjà venu", secours: "secours", hasard: "au hasard, base injoignable"};
   el.innerHTML = `<p><a href="${SITE}" target="_blank" rel="noopener">Ouvrir le site de vente</a></p>
+    <h2>Commandes à contacter${attente ? ` (${attente})` : ""}</h2><p class="muted">Ces clients ont laissé leur numéro. Écris-leur, ou transmets la commande au commercial choisi par le tour de rôle.</p>
+    <div class="list">${avec.length ? avec.slice(0, 60).map(d => { const c = lire(d), rep = C.find(x => x.id === d.commercial); return `<div class="row ${d.contacte && !d.vendue ? "off" : ""}"><div><strong><a href="tel:+${c.tel}">+${c.tel}</a></strong> ${d.vendue ? `<span class="tag livree">Vendue</span>` : d.contacte ? `<span class="tag">Traitée</span>` : `<span class="tag nouvelle">À contacter</span>`}<br>${esc(d.quantite)} × ${esc(d.article)}, ${esc(d.couleur)} · ${gnf(d.total)}<br><span class="muted">Lieu : ${esc(c.lieu || "non précisé")}<br>Pour ${esc(d.nom)} · ${fmtDate(ts(d))}</span></div>
+      <div class="acts" style="margin:0;justify-content:flex-start"><button class="small wa" data-ec="${d.id}">Écrire au client</button>${rep ? `<button class="small" data-tr="${d.id}">Transmettre à ${esc(rep.nom)}</button>` : ""}${d.contacte || d.vendue ? "" : `<button class="small ghost" data-ct="${d.id}">Marquer traitée</button>`}${d.vendue ? "" : `<button class="small ghost" data-ve="${d.id}">Marquer vendue</button>`}</div></div>`; }).join("") : `<p class="muted">Aucune commande avec numéro pour l’instant.</p>`}</div>
     ${E ? `<h2>${E.id ? "Modifier " + esc(E.titre) : "Ajouter au site"}</h2><form class="list" id="sf">
       <label for="sn">Prénom affiché au client</label><input id="sn" required maxlength="40" value="${esc(E.nom)}">
       <label for="st">Numéro WhatsApp</label><input id="st" type="tel" inputmode="tel" required value="${esc(E.tel)}" placeholder="Ex. 628 71 71 29">
@@ -790,10 +797,10 @@ function drawSite(el, S) {
     <h2>Stock affiché sur le site</h2><p class="muted">Choisis le produit de l’application qui correspond à chaque article. Le site suivra son stock.</p>
     <div class="list">${ARTICLES_SITE.map(([id, nom]) => { const x = S.siteS.find(y => y.id === id); return `<div class="row"><div>${nom}<br><span class="muted">${x ? (x.stock > 0 ? "Sur le site : " + x.stock + " disponibles" : "Sur le site : épuisé") : "Pas encore relié : le site affiche toujours « Disponible »"}</span></div>
       <select data-sp="${id}" aria-label="Produit relié à ${nom}"><option value="">Choisir le produit</option>${S.produits.map(pr => `<option value="${pr.id}" ${x && x.pid === pr.id ? "selected" : ""}>${esc(pr.name)}</option>`).join("")}</select></div>`; }).join("")}</div>
-    <h2>Partage des clients</h2><p class="muted">Sur les ${D.length} dernières demandes (100 au maximum).</p><div class="list">${C.map(c => `<div class="row"><span>${esc(c.nom)}</span><span><strong>${nb(c.id)}</strong> <span class="muted">dont ${nb(c.id, true)} par tour de rôle</span></span></div>`).join("") || `<p class="muted">Aucun commercial.</p>`}</div>
-    <h2>Demandes reçues</h2><p class="muted">Un client a appuyé sur « Commander ». Il peut ne pas avoir envoyé le message.</p>
-    <div class="list">${D.length ? D.slice(0, 40).map(d => `<div class="row"><div><strong>${esc(d.nom)}</strong> <span class="muted">${fmtDate(ts(d))} · ${SRC[d.source] || ""}</span><br>${esc(d.quantite)} × ${esc(d.article)}, ${esc(d.couleur)} · ${gnf(d.total)}<br><span class="muted">Quartier : ${esc(d.quartier || "non précisé")}</span></div>
-      ${d.vendue ? `<span class="tag livree">Vendue</span>` : `<button class="small ghost" data-ve="${d.id}">Marquer vendue</button>`}</div>`).join("") : `<p class="muted">Aucune demande pour l’instant.</p>`}</div>`;
+    <h2>Partage des clients</h2><p class="muted">Sur les ${D.length} dernières demandes (100 au maximum).</p><div class="list">${C.map(c => `<div class="row"><span>${esc(c.nom)}</span><span><strong>${nbTel(c.id)}</strong> avec numéro <span class="muted">· ${nb(c.id) - nbTel(c.id)} sans numéro</span></span></div>`).join("") || `<p class="muted">Aucun commercial.</p>`}</div>
+    <h2>Appuis sans numéro</h2><p class="muted">Ces visiteurs ont appuyé sur « Commander » pour passer par WhatsApp. Beaucoup n’ont pas envoyé le message, et on ne peut pas les recontacter.</p>
+    <div class="list">${sans.length ? sans.slice(0, 40).map(d => `<div class="row"><div><strong>${esc(d.nom)}</strong> <span class="muted">${fmtDate(ts(d))} · ${SRC[d.source] || ""}</span><br>${esc(d.quantite)} × ${esc(d.article)}, ${esc(d.couleur)} · ${gnf(d.total)}<br><span class="muted">Quartier : ${esc(d.quartier || "non précisé")}</span></div>
+      ${d.vendue ? `<span class="tag livree">Vendue</span>` : `<button class="small ghost" data-ve="${d.id}">Marquer vendue</button>`}</div>`).join("") : `<p class="muted">Aucun appui sans numéro.</p>`}</div>`;
 
   const $ = q => el.querySelector(q), on = (k, f) => el.querySelectorAll(`[data-${k}]`).forEach(b => b.onclick = () => f(b.dataset[k], b));
   const edit = e => { S.edit = e; drawSite(el, S); if (e) { $("#sf").scrollIntoView({block: "center"}); $("#sn").focus(); } };
@@ -836,6 +843,11 @@ function drawSite(el, S) {
     s.blur();
     setDoc(doc(db, "site_stock", s.dataset.sp), {pid: pr.id, stock: pr.active === false ? 0 : pr.stock || 0}).catch(fail);
   });
+  const detail = d => `${d.quantite} × ${d.article}, ${d.couleur}\nTotal : ${gnf(d.total)}\nLieu : ${lire(d).lieu || "à préciser"}`;
+  const dem = id => D.find(x => x.id === id), wa = (t, m) => { location.href = "https://wa.me/" + t + "?text=" + encodeURIComponent(m); };
+  on("ec", id => { const d = dem(id); wa(lire(d).tel, `Bonjour, ici DIGINOVA MARKET. Vous avez commandé sur notre site :\n\n${detail(d)}\n\nConfirmez-vous votre commande ?`); });
+  on("tr", id => { const d = dem(id), c = get(d.commercial); wa(c.tel, `Bonjour ${c.nom}, nouvelle commande du site pour toi :\n\n${detail(d)}\n\nÉcris au client : https://wa.me/${lire(d).tel}`); });
+  on("ct", id => updateDoc(doc(db, "site_demandes", id), {contacte: true}).catch(fail));
   on("ve", (id, btn) => {
     const d = D.find(x => x.id === id), x = S.siteS.find(y => y.id === d.sid), pr = x && S.produits.find(y => y.id === x.pid);
     if (!pr) { alert("Relie d’abord cet article à un produit dans « Stock affiché sur le site »."); return; }
